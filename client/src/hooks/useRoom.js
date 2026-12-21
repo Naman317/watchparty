@@ -1,24 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket } from "../socket";
-import { SERVER_URL, FORCE_RELAY } from "../config";
+import { SERVER_URL } from "../config";
 
 const RTC_CONFIG = {
   iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }],
 };
 
-// AbortSignal.timeout() is missing on older phone browsers, so the timeout is built by hand
 async function fetchRtcConfig() {
-  let timer;
   try {
-    const ctrl = new AbortController();
-    timer = setTimeout(() => ctrl.abort(), 6000);
-    const r = await fetch(`${SERVER_URL}/api/ice`, { signal: ctrl.signal });
+    const r = await fetch(`${SERVER_URL}/api/ice`, { signal: AbortSignal.timeout(5000) });
     const { iceServers } = await r.json();
     return iceServers?.length ? { iceServers } : RTC_CONFIG;
   } catch {
     return RTC_CONFIG;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -37,51 +31,31 @@ async function getMedia() {
   }
 }
 
-// One brand-new mic or camera track
-async function getFresh(kind, extra = {}) {
-  const constraints =
-    kind === "audio"
-      ? { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
-      : { video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, ...extra } };
-  const s = await navigator.mediaDevices.getUserMedia(constraints);
-  return s.getTracks()[0];
-}
-
 export function useRoom(code, name) {
   const [status, setStatus] = useState("joining"); // joining | joined | reconnecting | error
   const [error, setError] = useState("");
   const [localStream, setLocalStream] = useState(null);
-  const [peers, setPeers] = useState({}); // id -> { id, name, stream, conn }
+  const [peers, setPeers] = useState({});
   const [hostId, setHostId] = useState(null);
   const [selfId, setSelfId] = useState(null);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
-  const [facing, setFacing] = useState("user"); // "user" = front camera, "environment" = back
-  const [watch, setWatch] = useState(null);
-  const [controllers, setControllers] = useState([]);
-  const [talking, setTalking] = useState(false);
-  const [openMic, setOpenMic] = useState(false); // keep mic open during a movie (no holding)
+  const [watch, setWatch] = useState(null); // { url, playing, time } | null
+  const [controllers, setControllers] = useState([]); // socket ids allowed to control playback
+  const [talking, setTalking] = useState(false); // push-to-talk is being held
 
   const localRef = useRef(null);
   const applyQualityRef = useRef(null);
-  const reacquireRef = useRef(null);
-  const flipRef = useRef(null);
   const watchingRef = useRef(false);
-  const prevWatchingRef = useRef(null);
   const micBeforeRef = useRef(true);
-  const openMicRef = useRef(false);
-  const facingRef = useRef("user");
   const releaseTimer = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
     let local = null;
     let rtcConfig = RTC_CONFIG;
-    let busy = false;
     const pcs = new Map();
     const queues = new Map();
-    const callers = new Set(); // peers that I called (I'm the one who restarts a failed connection)
-    const lastHeal = { audio: 0, video: 0 };
 
     // While a movie plays, send smaller camera video so CPU + upload stay free for audio
     const applyQuality = () => {
@@ -105,153 +79,25 @@ export function useRoom(code, name) {
             }
             sender.setParameters(params).catch(() => {});
           } catch {
-            /* unsupported, ignore */
+            /* browser doesn't support this, ignore */
           }
         });
       });
     };
     applyQualityRef.current = applyQuality;
 
-    /* ----- mic / camera self-healing ----- */
-    // Put a fresh track into the local stream AND into every live call (no renegotiation needed)
-    const swapTrack = async (kind, fresh, old) => {
-      fresh.enabled = old ? old.enabled : true;
-      if (kind === "audio") fresh.contentHint = "speech";
-      await Promise.all(
-        [...pcs.values()].map((pc) => {
-          const tr = pc.getTransceivers().find((t) => t.receiver.track?.kind === kind);
-          return tr ? tr.sender.replaceTrack(fresh).catch(() => {}) : null;
-        })
-      );
-      const current = local.getTracks().find((t) => t.kind === kind);
-      if (current) {
-        local.removeTrack(current);
-        current.stop();
-      }
-      local.addTrack(fresh);
-      watchTrack(fresh);
-      applyQuality();
-    };
-
-    const reacquire = async (kind, { stopFirst = false } = {}) => {
-      if (busy || cancelled || !local) return false;
-      busy = true;
-      try {
-        const old = local.getTracks().find((t) => t.kind === kind);
-        if (stopFirst) old?.stop(); // release a stuck device before asking again
-        const fresh = await getFresh(kind);
-        if (cancelled) {
-          fresh.stop();
-          return false;
-        }
-        await swapTrack(kind, fresh, old);
-        if (kind === "audio") setMicOn(fresh.enabled);
-        return true;
-      } catch (e) {
-        console.warn("reacquire failed", kind, e);
-        return false;
-      } finally {
-        busy = false;
-      }
-    };
-    reacquireRef.current = reacquire;
-
-    const heal = (kind) => {
-      if (Date.now() - lastHeal[kind] < 4000) return;
-      lastHeal[kind] = Date.now();
-      reacquire(kind, { stopFirst: true });
-    };
-
-    function watchTrack(t) {
-      t.onended = () => !cancelled && heal(t.kind);
-      t.onmute = () =>
-        setTimeout(() => {
-          if (!cancelled && t.muted && t.readyState === "live" && local.getTracks().includes(t)) heal(t.kind);
-        }, 1500);
-    }
-
-    const onVisible = () => {
-      if (document.visibilityState !== "visible" || !local) return;
-      setTimeout(() => {
-        local?.getTracks().forEach((t) => {
-          if (t.readyState !== "live" || t.muted) heal(t.kind);
-        });
-      }, 600);
-    };
-    document.addEventListener("visibilitychange", onVisible);
-
-    // Front <-> back camera (or next camera on a laptop)
-    flipRef.current = async () => {
-      if (busy || !local) return "busy";
-      const old = local.getVideoTracks()[0];
-      if (!old) return "none";
-      busy = true;
-      const wasFacing = facingRef.current;
-      const next = wasFacing === "user" ? "environment" : "user";
-      const wasId = old.getSettings().deviceId;
-      try {
-        old.stop(); // most phones can't open two cameras at the same time
-        let fresh;
-        let usedFacing = true;
-        try {
-          fresh = await getFresh("video", { facingMode: { exact: next } });
-        } catch {
-          usedFacing = false;
-          const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
-          if (devs.length < 2) throw new Error("single");
-          const idx = devs.findIndex((d) => d.deviceId === wasId);
-          fresh = await getFresh("video", { deviceId: { exact: devs[(idx + 1) % devs.length].deviceId } });
-        }
-        await swapTrack("video", fresh, old);
-        const f = fresh.getSettings().facingMode;
-        const nf = f === "environment" || f === "user" ? f : usedFacing ? next : "user";
-        facingRef.current = nf;
-        setFacing(nf);
-        return "ok";
-      } catch (e) {
-        try {
-          // bring the old camera back
-          const back = await getFresh("video", wasId ? { deviceId: { exact: wasId } } : { facingMode: wasFacing });
-          await swapTrack("video", back, old);
-        } catch {
-          /* nothing more to do */
-        }
-        return e?.message === "single" ? "single" : "error";
-      } finally {
-        busy = false;
-      }
-    };
-
-    /* ----- peers ----- */
     const upsertPeer = (id, patch) =>
-      setPeers((prev) => ({
-        ...prev,
-        [id]: { id, name: "Guest", stream: null, conn: "new", ...prev[id], ...patch },
-      }));
+      setPeers((prev) => ({ ...prev, [id]: { id, name: "Guest", stream: null, ...prev[id], ...patch } }));
 
     const dropPeer = (id) => {
       pcs.get(id)?.close();
       pcs.delete(id);
       queues.delete(id);
-      callers.delete(id);
       setPeers((prev) => {
         const next = { ...prev };
         delete next[id];
         return next;
       });
-    };
-
-    // Re-do the network path of a broken connection (only the side that originally called does it)
-    const restartIce = async (id) => {
-      const pc = pcs.get(id);
-      if (!pc || !callers.has(id) || pc.signalingState !== "stable") return;
-      try {
-        const offer = await pc.createOffer({ iceRestart: true });
-        await pc.setLocalDescription(offer);
-        socket.emit("signal", { to: id, data: { description: pc.localDescription } });
-      } catch (e) {
-        console.warn("ice restart failed", e);
-      }
     };
 
     const makePC = (id) => {
@@ -261,25 +107,14 @@ export function useRoom(code, name) {
       pc.onicecandidate = (e) => {
         if (e.candidate) socket.emit("signal", { to: id, data: { candidate: e.candidate } });
       };
-      pc.ontrack = (e) => {
-        if (pcs.get(id) === pc) upsertPeer(id, { stream: e.streams[0] });
-      };
+      pc.ontrack = (e) => upsertPeer(id, { stream: e.streams[0] });
       pc.onconnectionstatechange = () => {
-        if (pcs.get(id) !== pc) return;
-        upsertPeer(id, { conn: pc.connectionState });
         if (pc.connectionState === "connected") applyQuality();
-        if (pc.connectionState === "failed") restartIce(id);
-        if (pc.connectionState === "disconnected") {
-          setTimeout(() => {
-            if (pcs.get(id) === pc && pc.connectionState === "disconnected") restartIce(id);
-          }, 4000);
-        }
       };
       return pc;
     };
 
     const callPeer = async (id) => {
-      callers.add(id);
       const pc = makePC(id);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -320,7 +155,6 @@ export function useRoom(code, name) {
       pcs.forEach((pc) => pc.close());
       pcs.clear();
       queues.clear();
-      callers.clear();
       setPeers({});
 
       socket.emit("room:join", { code, name }, (res) => {
@@ -346,19 +180,12 @@ export function useRoom(code, name) {
           throw new Error("Camera access needs HTTPS (or localhost). Open the app via localhost or an https link.");
         }
         rtcConfig = await fetchRtcConfig();
-        if (FORCE_RELAY) rtcConfig = { ...rtcConfig, iceTransportPolicy: "relay" };
-
         local = await getMedia();
         if (cancelled) {
           local.getTracks().forEach((t) => t.stop());
           return;
         }
         local.getAudioTracks().forEach((t) => { t.contentHint = "speech"; });
-        local.getTracks().forEach(watchTrack);
-        const f = local.getVideoTracks()[0]?.getSettings().facingMode;
-        facingRef.current = f === "environment" ? "environment" : "user";
-        setFacing(facingRef.current);
-
         localRef.current = local;
         setLocalStream(local);
         setCamOn(local.getVideoTracks().length > 0);
@@ -374,7 +201,7 @@ export function useRoom(code, name) {
         socket.on("connect", join);
         socket.on("connect_error", () => {
           if (!cancelled) {
-            setError("Can't reach the server. Is it running?");
+            setError("Can't reach the server. Is it running on port 4000?");
             setStatus("error");
           }
         });
@@ -393,9 +220,6 @@ export function useRoom(code, name) {
     return () => {
       cancelled = true;
       applyQualityRef.current = null;
-      reacquireRef.current = null;
-      flipRef.current = null;
-      document.removeEventListener("visibilitychange", onVisible);
       socket.off("signal", onSignal);
       socket.off("peer:joined", onPeerJoined);
       socket.off("peer:left", onPeerLeft);
@@ -413,33 +237,24 @@ export function useRoom(code, name) {
     };
   }, [code, name]);
 
-  /* ----- Movie mode ----- */
+  /* ----- Movie mode: mic goes silent, push-to-talk takes over ----- */
   const watching = !!watch;
   useEffect(() => {
-    const changed = prevWatchingRef.current !== null && prevWatchingRef.current !== watching;
-    prevWatchingRef.current = watching;
     watchingRef.current = watching;
     applyQualityRef.current?.();
 
     const track = localStream?.getAudioTracks()[0];
     if (!track) return;
     clearTimeout(releaseTimer.current);
-    openMicRef.current = false;
-    setOpenMic(false);
     if (watching) {
       micBeforeRef.current = track.enabled; // remember the normal mic state
-      track.enabled = false; // push-to-talk takes over
+      track.enabled = false;
       setMicOn(false);
     } else {
       track.enabled = micBeforeRef.current; // give it back after the movie
       setMicOn(track.enabled);
     }
     setTalking(false);
-
-    if (!changed) return;
-    // A movie starting or ending can steal the mic (especially on phones): quietly take a fresh one
-    const t = setTimeout(() => reacquireRef.current?.("audio", { stopFirst: false }), 1200);
-    return () => clearTimeout(t);
   }, [watching, localStream]);
 
   const pttStart = useCallback(() => {
@@ -454,8 +269,9 @@ export function useRoom(code, name) {
 
   const pttEnd = useCallback(() => {
     clearTimeout(releaseTimer.current);
+    // small tail so the last word isn't clipped
     releaseTimer.current = setTimeout(() => {
-      if (!watchingRef.current || openMicRef.current) return;
+      if (!watchingRef.current) return;
       const track = localRef.current?.getAudioTracks()[0];
       if (!track) return;
       track.enabled = false;
@@ -464,21 +280,8 @@ export function useRoom(code, name) {
     }, 300);
   }, []);
 
-  const toggleOpenMic = useCallback(() => {
-    if (!watchingRef.current) return;
-    const track = localRef.current?.getAudioTracks()[0];
-    if (!track) return;
-    clearTimeout(releaseTimer.current);
-    const next = !openMicRef.current;
-    openMicRef.current = next;
-    setOpenMic(next);
-    track.enabled = next;
-    setMicOn(next);
-    setTalking(next);
-  }, []);
-
   const toggleMic = useCallback(() => {
-    if (watchingRef.current) return;
+    if (watchingRef.current) return; // during a movie only push-to-talk works
     const t = localRef.current?.getAudioTracks()[0];
     if (!t) return;
     t.enabled = !t.enabled;
@@ -491,9 +294,6 @@ export function useRoom(code, name) {
     t.enabled = !t.enabled;
     setCamOn(t.enabled);
   }, []);
-
-  const fixMic = useCallback(async () => !!(await reacquireRef.current?.("audio", { stopFirst: true })), []);
-  const flipCamera = useCallback(() => flipRef.current?.() ?? Promise.resolve("none"), []);
 
   /* ----- watch party + permissions ----- */
   const watchSet = useCallback((url) => socket.emit("watch:set", { url }), []);
@@ -513,6 +313,5 @@ export function useRoom(code, name) {
     status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
     watch, watchSet, watchControl, watchClose, watchSync, watchHistory,
     controllers, setPermission, talking, pttStart, pttEnd,
-    facing, flipCamera, fixMic, openMic, toggleOpenMic,
   };
 }
