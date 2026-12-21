@@ -252,7 +252,8 @@ io.on("connection", (socket) => {
   });
 
   socket.on("room:leave", () => leaveRoom(socket));
-  socket.on("disconnect", () => leaveRoom(socket));
+  socket.on("disconnect", () => leaveRoom(socket)); 
+  
 });
 
 setInterval(() => {
