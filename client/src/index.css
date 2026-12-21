@@ -249,3 +249,34 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   background: rgba(124, 92, 255, 0.75); backdrop-filter: blur(8px);
 }
 .strip .perm-btn, .strip .perm-badge { top: 6px; right: 6px; font-size: 10px; padding: 4px 8px; }
+
+
+
+/* ---------- Mobile + camera flip + connection status ---------- */
+.tile { touch-action: manipulation; }
+.tile.self video { transform: none; }              /* mirror only for the front camera */
+.tile.mirror video { transform: scaleX(-1); }
+
+.ctl.on { background: rgba(46, 230, 166, 0.22); color: #2ee6a6; }
+
+.conn-pill {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, 70px); z-index: 2;
+  padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(8px); border: 1px solid var(--border);
+}
+.tap-play {
+  position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; text-align: center; padding: 16px;
+  background: rgba(0, 0, 0, 0.55); font-weight: 700; font-size: 14px;
+}
+.flip-btn {
+  position: absolute; top: 10px; left: 10px; z-index: 3; width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+}
+.flip-btn:hover { border-color: var(--accent); }
+
+@media (max-width: 600px) {
+  .controls { flex-wrap: wrap; justify-content: center; gap: 8px; padding: 8px; border-radius: 28px; max-width: calc(100vw - 16px); }
+  .ctl { width: 44px; height: 44px; }
+  .ctl.ptt { padding: 0 16px; }
+}

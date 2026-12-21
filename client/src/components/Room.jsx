@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { Mic, MicOff, Video, VideoOff, PhoneOff, Link2, Users, KeyRound, Film } from "lucide-react";
+import {
+  Mic, MicOff, Video, VideoOff, PhoneOff, Link2, Users, KeyRound, Film, Lock, Wrench,
+} from "lucide-react";
 import { useRoom } from "../hooks/useRoom";
 import VideoTile from "./VideoTile";
 import Player from "./Player";
@@ -10,11 +12,27 @@ export default function Room({ code, name, onLeave }) {
     status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
     watch, watchSet, watchControl, watchClose, watchSync, watchHistory,
     controllers, setPermission, talking, pttStart, pttEnd,
+    facing, flipCamera, fixMic, openMic, toggleOpenMic,
   } = useRoom(code, name);
 
   const [toast, setToast] = useState("");
   const [modal, setModal] = useState(false);
   const watching = !!watch;
+
+  // Keep the phone screen awake (a sleeping screen kills mic + camera in the browser)
+  useEffect(() => {
+    let lock = null;
+    const get = async () => {
+      try { lock = await navigator.wakeLock?.request("screen"); } catch { /* not supported */ }
+    };
+    get();
+    const onVis = () => document.visibilityState === "visible" && get();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      lock?.release?.().catch(() => {});
+    };
+  }, []);
 
   // Hold SPACE to talk while a movie is on
   useEffect(() => {
@@ -42,10 +60,26 @@ export default function Room({ code, name, onLeave }) {
     };
   }, [watching, pttStart, pttEnd]);
 
+  const flash = (msg, ms = 2200) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), ms);
+  };
+
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
-    setToast(`${label} copied!`);
-    setTimeout(() => setToast(""), 1600);
+    flash(`${label} copied!`, 1600);
+  };
+
+  const onFlip = async () => {
+    const r = await flipCamera();
+    if (r === "single") flash("No second camera found on this device");
+    else if (r === "error") flash("Couldn't switch the camera");
+    else if (r === "none") flash("Your camera is not available");
+  };
+
+  const onFixMic = async () => {
+    const ok = await fixMic();
+    flash(ok ? "Microphone reset ✓" : "Couldn't reach the microphone. Check the browser's mic permission.");
   };
 
   if (status === "error") {
@@ -86,12 +120,15 @@ export default function Room({ code, name, onLeave }) {
         micOff={!micOn}
         talking={talking}
         isController={!isHost && controllers.includes(selfId)}
+        mirror={facing === "user"}
+        onFlip={onFlip}
       />
       {remote.map((p) => (
         <VideoTile
           key={p.id}
           stream={p.stream}
           name={p.name}
+          conn={p.conn}
           isHost={p.id === hostId}
           showAvatar={!p.stream}
           isController={controllers.includes(p.id)}
@@ -140,21 +177,30 @@ export default function Room({ code, name, onLeave }) {
 
       <footer className="controls">
         {watching ? (
-          <button
-            className={`ctl ptt ${talking ? "talking" : ""}`}
-            title="Hold to talk (or hold Space)"
-            onPointerDown={(e) => {
-              e.currentTarget.setPointerCapture(e.pointerId);
-              pttStart();
-            }}
-            onPointerUp={pttEnd}
-            onPointerCancel={pttEnd}
-            onLostPointerCapture={pttEnd}
-            onContextMenu={(e) => e.preventDefault()}
-          >
-            {talking ? <Mic size={22} /> : <MicOff size={22} />}
-            <span>{talking ? "Talking…" : "Hold to talk"}</span>
-          </button>
+          <>
+            <button
+              className={`ctl ptt ${talking ? "talking" : ""}`}
+              title="Hold to talk (or hold Space)"
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                pttStart();
+              }}
+              onPointerUp={pttEnd}
+              onPointerCancel={pttEnd}
+              onLostPointerCapture={pttEnd}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              {talking ? <Mic size={22} /> : <MicOff size={22} />}
+              <span>{openMic ? "Mic open" : talking ? "Talking…" : "Hold to talk"}</span>
+            </button>
+            <button
+              className={`ctl ${openMic ? "on" : ""}`}
+              onClick={toggleOpenMic}
+              title="Keep my mic open (no holding needed)"
+            >
+              <Lock size={20} />
+            </button>
+          </>
         ) : (
           <button className={`ctl ${micOn ? "" : "off"}`} onClick={toggleMic} title="Mute / unmute">
             {micOn ? <Mic size={22} /> : <MicOff size={22} />}
@@ -162,6 +208,9 @@ export default function Room({ code, name, onLeave }) {
         )}
         <button className={`ctl ${camOn ? "" : "off"}`} onClick={toggleCam} title="Camera on / off">
           {camOn ? <Video size={22} /> : <VideoOff size={22} />}
+        </button>
+        <button className="ctl" onClick={onFixMic} title="Mic not working? Tap to reset it">
+          <Wrench size={20} />
         </button>
         {isHost && (
           <button className="ctl accent" onClick={() => setModal(true)} title="Watch something together">
