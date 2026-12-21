@@ -248,4 +248,4 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
   background: rgba(124, 92, 255, 0.75); backdrop-filter: blur(8px);
 }
-.strip .perm-btn, .strip .perm-badge { top: 6px; right: 6px; font-size: 10px; padding: 4px 8px; }
+.strip .perm-btn, .strip .perm-badge { top: 6px; right: 6px; font-size: 10px; padding: 4px 8px;  }
