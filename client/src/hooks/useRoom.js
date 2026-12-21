@@ -7,12 +7,17 @@ const RTC_CONFIG = {
 };
 
 async function fetchRtcConfig() {
+  let timer;
   try {
-    const r = await fetch(`${SERVER_URL}/api/ice`, { signal: AbortSignal.timeout(5000) });
+    const ctrl = new AbortController();
+    timer = setTimeout(() => ctrl.abort(), 6000);
+    const r = await fetch(`${SERVER_URL}/api/ice`, { signal: ctrl.signal });
     const { iceServers } = await r.json();
     return iceServers?.length ? { iceServers } : RTC_CONFIG;
   } catch {
     return RTC_CONFIG;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
