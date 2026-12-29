@@ -33,6 +33,7 @@ export function createServerApp(deps: AppDependencies) {
   const roomManager = createRoomManager(repo);
 
   const app = express();
+  app.set("trust proxy", 1);
   app.use(
     helmet({
       crossOriginEmbedderPolicy: false,
