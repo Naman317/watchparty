@@ -9,6 +9,8 @@ const envSchema = z.object({
   TURN_URLS: z.string().optional(),
   TURN_USERNAME: z.string().optional(),
   TURN_CREDENTIAL: z.string().optional(),
+  CF_TURN_TOKEN_ID: z.string().optional(),
+  CF_TURN_API_TOKEN: z.string().optional(),
   STATIC_DIR: z.string().optional(),
 });
 
@@ -21,6 +23,8 @@ export interface ServerEnv {
   turnUrls?: string[];
   turnUsername?: string;
   turnCredential?: string;
+  cfTurnTokenId?: string;
+  cfTurnApiToken?: string;
   staticDir?: string;
 }
 
@@ -43,6 +47,8 @@ export function loadEnv(raw: NodeJS.ProcessEnv = process.env): ServerEnv {
     turnUrls: turnUrls.length > 0 ? turnUrls : undefined,
     turnUsername: parsed.TURN_USERNAME || undefined,
     turnCredential: parsed.TURN_CREDENTIAL || undefined,
+    cfTurnTokenId: parsed.CF_TURN_TOKEN_ID || undefined,
+    cfTurnApiToken: parsed.CF_TURN_API_TOKEN || undefined,
     staticDir: parsed.STATIC_DIR || undefined,
   };
 }

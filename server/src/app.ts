@@ -25,11 +25,19 @@ export function createServerApp(deps: AppDependencies) {
   const { env, logger, repo, enableRateLimit = env.nodeEnv !== "test" } = deps;
   const iceService =
     deps.iceService ??
-    createIceService(env.turnCredentialsUrl, logger, {
-      urls: env.turnUrls,
-      username: env.turnUsername,
-      credential: env.turnCredential,
-    });
+    createIceService(
+      env.turnCredentialsUrl,
+      logger,
+      {
+        urls: env.turnUrls,
+        username: env.turnUsername,
+        credential: env.turnCredential,
+      },
+      {
+        tokenId: env.cfTurnTokenId,
+        apiToken: env.cfTurnApiToken,
+      }
+    );
   const roomManager = createRoomManager(repo);
 
   const app = express();
