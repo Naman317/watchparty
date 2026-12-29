@@ -36,7 +36,8 @@ export default function HtmlVideo({
     if (remoteStream !== undefined) {
       if (remoteStream) {
         video.srcObject = remoteStream;
-        onEngine(makeVideoEngine(video));
+        void video.play().catch(() => {});
+        onEngine(makeVideoEngine(video, true));
       } else {
         video.srcObject = null;
         onEngine(null);

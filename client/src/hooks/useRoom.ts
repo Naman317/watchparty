@@ -185,7 +185,22 @@ export function useRoom(code: string, name: string, prefs?: MediaPreferences) {
       };
 
       pc.ontrack = (e) => {
-        setRemoteWatchStream(e.streams[0] ?? null);
+        const incoming = e.streams[0];
+        if (incoming) {
+          setRemoteWatchStream(incoming);
+        } else {
+          setRemoteWatchStream((prev) => {
+            const next = prev ? new MediaStream(prev.getTracks()) : new MediaStream();
+            next.addTrack(e.track);
+            return next;
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed") {
+          void pc.restartIce?.();
+        }
       };
 
       return pc;
@@ -626,6 +641,11 @@ export function useRoom(code: string, name: string, prefs?: MediaPreferences) {
             channel: "watch",
             data: { candidate: e.candidate },
           });
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed") {
+          void pc.restartIce?.();
         }
       };
       void (async () => {
