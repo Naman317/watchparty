@@ -27,7 +27,7 @@ export interface ServerEnv {
 export function loadEnv(raw: NodeJS.ProcessEnv = process.env): ServerEnv {
   const parsed = envSchema.parse(raw);
   const clientOrigins = parsed.CLIENT_ORIGIN.split(",")
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean);
   const turnUrls = (parsed.TURN_URLS ?? "")
     .split(",")
